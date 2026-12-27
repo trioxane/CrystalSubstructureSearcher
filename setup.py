@@ -33,7 +33,7 @@ setup(
     license='MIT',
     
     # ===== PYTHON VERSION =====
-    python_requires='>=3.9',
+    python_requires='>=3.11',
     
     # ===== PACKAGE LOCATION =====
     # find_packages() finds all folders with __init__.py
@@ -50,11 +50,11 @@ setup(
     # ===== DEPENDENCIES =====
     # These will be installed automatically when users install your package
     install_requires=[
-        'mendeleev==0.14.0',
+        'mendeleev==1.4.0',
         'networkx==2.8.4',
-        'numpy==1.25.0',
-        'pandas==2.0.3',
-        'pymatgen==2025.1.24',
+        'numpy==2.4.6',
+        'pandas==3.1.2',
+        'pymatgen==2026.10.24',
         'openpyxl==3.1.5',
     ],
 
@@ -66,9 +66,9 @@ setup(
         'Natural Language :: English',
         'Operating System :: OS Independent',
         'Programming Language :: Python :: 3',
-        'Programming Language :: Python :: 3.9',
-        'Programming Language :: Python :: 3.10',
         'Programming Language :: Python :: 3.11',
+        'Programming Language :: Python :: 3.12',
+        'Programming Language :: Python :: 3.13',
         'Topic :: Scientific/Engineering :: Chemistry',
     ],
     
