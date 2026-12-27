@@ -10,6 +10,7 @@ from pymatgen.core import Structure
 from pymatgen.analysis.graphs import StructureGraph
 from pymatgen.analysis.local_env import VoronoiNN
 from pymatgen.analysis.dimensionality import get_dimensionality_larsen, get_structure_components
+from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 
 from . import utils
 from .element_data import ALLRED_ROCHOW_EN_DICT, CORDERO_COVALENT_RADIUS_DICT, ALVAREZ_VDW_RADIUS_DICT
@@ -89,6 +90,11 @@ class CrystalSubstructureSearcher:
         self._ltm = (1, 1, 1)  # Stores lattice transformation matrix
         self._intercomponent_contacts_in_original_cell: Optional[List[Contact]] = None
         self._atom_valences: Optional[defaultdict] = None  # store atom valences
+        self._supercell_extent = 1  # N used for the additional (N, N, 1) / (1, 1, N) supercell expansion
+        # one entry per lattice transformation used to extract target substructures;
+        # entry 0 is the primary LTM, further entries (only for target_periodicity == 1) correspond to
+        # 1-p fragments running along other, symmetry-inequivalent directions
+        self.orientation_runs: List[Dict] = []
 
         # Creates an initial structure graph without lattice transformation
         self._create_structure_graph(transform_lattice=False, calculate_valences=False)
@@ -221,6 +227,7 @@ class CrystalSubstructureSearcher:
                 # print(f'Total sites after 1st transformation: {self.structure.num_sites}')
 
                 # Additional expansion depending on target periodicity
+                self._supercell_extent = N
                 if self.target_periodicity == 2:
                     self.structure.make_supercell((1, 1, N))  # Expand along c direction
                 elif self.target_periodicity == 1:
@@ -232,7 +239,7 @@ class CrystalSubstructureSearcher:
                 # print(f'Total sites after 2nd transformation: {self.structure.num_sites}')
 
         # Initialize an empty StructureGraph instance
-        self.sg = StructureGraph.with_empty_graph(self.structure, name=f"CRYSTAL_GRAPH_{self.crystal_graph_name}")
+        self.sg = StructureGraph.from_empty_graph(self.structure, name=f"CRYSTAL_GRAPH_{self.crystal_graph_name}")
 
         # Iterate over each site and compute its neighbors using VoronoiNN
         for site_idx, site_neighbors in enumerate(self._connectivity_calculator.get_all_nn_info(self.structure)):
@@ -556,6 +563,7 @@ class CrystalSubstructureSearcher:
             ltm_used=self._ltm,
             initial_cell=self._initial_cell,
         )
+        restored_target_crystal_substructure.supercell_extent = self._supercell_extent
 
         return restored_target_crystal_substructure
 
@@ -585,6 +593,7 @@ class CrystalSubstructureSearcher:
             return None
 
         results = []
+        failed_orientations = []  # (uvw, error message) of 1-p directions for which no LTM could be built
         # Iterate over low-periodic substructures to determine the best transformation matrix
         for i, substructure_dict in enumerate(low_periodic_substructure_graphs, start=1):
             for component in get_structure_components(substructure_dict['sg'], inc_orientation=True, inc_site_ids=False):
@@ -602,9 +611,16 @@ class CrystalSubstructureSearcher:
                             target_hkl=hkl_uvw, initial_lattice_vectors=self.sg.structure.lattice.matrix
                         )
                     elif self.target_periodicity == 1:
-                        result = utils.calculate_ltm_for_uvw(
-                            target_uvw=hkl_uvw, initial_lattice_vectors=self.sg.structure.lattice.matrix
-                        )
+                        # per-orientation error handling: a direction which requires a too large cell
+                        # must not prevent chains running along other directions from being processed
+                        try:
+                            result = utils.calculate_ltm_for_uvw(
+                                target_uvw=hkl_uvw, initial_lattice_vectors=self.sg.structure.lattice.matrix
+                            )
+                        except utils.SuperCellSearchError as e:
+                            print(f'(!!!) LTM for 1-p direction {tuple(hkl_uvw)} was not found: {e} (!!!)')
+                            failed_orientations.append((tuple(int(x) for x in hkl_uvw), str(e)))
+                            continue
                     else:
                         result = (np.array([1, 1, 1]), 8.0)  # Default transformation
 
@@ -614,11 +630,145 @@ class CrystalSubstructureSearcher:
                     ltm, V_new_to_V_old = result
                     results.append((ltm, V_new_to_V_old))
 
+        if self.target_periodicity == 1 and not results and failed_orientations:
+            # same outcome as before the per-orientation error handling: no usable cell at all
+            raise utils.SuperCellSearchError(
+                '; '.join(f'{uvw}: {msg}' for uvw, msg in failed_orientations)
+            )
+
         # Select the LTM that maximizes volume
         self._ltm_is_identified = True
         self._ltm = max(results, key=lambda v: v[1])[0] if results else (2, 2, 2)
 
+        self.orientation_runs = [{
+            'run': 0,
+            'uvw_original_cell': self._ltm_direction(self._ltm) if self.target_periodicity == 1 else None,
+            'equivalent_directions': [],
+            'LTM': np.array(self._ltm).tolist(),
+            'status': 'pending',
+            'message': '',
+            'consistent': True,
+        }]
+
+        # Option C: 1-p fragments along several symmetry-inequivalent directions need one cell each
+        if self.target_periodicity == 1 and results:
+            self._determine_extra_chain_ltms(low_periodic_substructure_graphs, failed_orientations)
+
         return None
+
+    @staticmethod
+    def _canonical_direction(uvw) -> tuple:
+        """Reduce a lattice direction to its primitive form with the first non-zero index positive."""
+        uvw = np.rint(np.asarray(uvw, dtype=float)).astype(int)
+        g = np.gcd.reduce(np.abs(uvw))
+        if g == 0:
+            return tuple(int(x) for x in uvw)
+        uvw = uvw // g
+        if uvw[np.nonzero(uvw)[0][0]] < 0:
+            uvw = -uvw
+        return tuple(int(x) for x in uvw)
+
+    def _ltm_direction(self, ltm) -> Optional[tuple]:
+        """Direction (in the original cell) that becomes the new c axis, i.e. the third row of the LTM."""
+        ltm = np.array(ltm)
+        if ltm.ndim != 2:
+            return None
+        return self._canonical_direction(ltm[2])
+
+    def _get_direction_classes(self, directions: List[tuple]) -> List[List[tuple]]:
+        """
+        Group lattice directions into classes of directions related by the point symmetry of the initial cell.
+        Chains along symmetry-equivalent directions are symmetry-equivalent themselves,
+        so a single cell (LTM) per class is sufficient to save all of them.
+        """
+        try:
+            ops = SpacegroupAnalyzer(self._initial_cell).get_point_group_operations(cartesian=False)
+            rotations = [np.rint(op.rotation_matrix).astype(int) for op in ops]
+        except Exception as e:
+            print(f'(!!!) symmetry of the initial cell was not determined ({e.__class__.__name__}); '
+                  f'every 1-p direction is treated as unique (!!!)')
+            rotations = [np.eye(3, dtype=int)]
+
+        classes: List[List[tuple]] = []
+        for uvw in directions:
+            images = {self._canonical_direction(R @ np.array(uvw)) for R in rotations}
+            for direction_class in classes:
+                if direction_class[0] in images:
+                    direction_class.append(uvw)
+                    break
+            else:
+                classes.append([uvw])
+
+        return classes
+
+    def _determine_extra_chain_ltms(self, low_periodic_substructure_graphs: List[Dict],
+                                    failed_orientations: List[tuple]) -> None:
+        """
+        Find the directions of the 1-p components in the 1-p snapshot of the first graph analysis,
+        group them into symmetry classes and compute one LTM for every class
+        that is not covered by the primary LTM. The results are appended to self.orientation_runs.
+        """
+        directions = []
+        for substructure_dict in low_periodic_substructure_graphs:
+            if substructure_dict['max_periodicity'] != self.target_periodicity:
+                continue
+            for component in get_structure_components(substructure_dict['sg'], inc_orientation=True, inc_site_ids=False):
+                if component['dimensionality'] == self.target_periodicity and component['orientation'] is not None:
+                    uvw = self._canonical_direction(component['orientation'])
+                    if uvw not in directions:
+                        directions.append(uvw)
+
+        primary_direction = self.orientation_runs[0]['uvw_original_cell']
+        classes = self._get_direction_classes(directions)
+        print(f'\n1-p directions in the original cell: {directions}')
+        print(f'symmetry classes of 1-p directions: {classes}')
+
+        for direction_class in classes:
+            if primary_direction in direction_class:
+                self.orientation_runs[0]['equivalent_directions'] = direction_class
+                continue
+
+            run = {
+                'run': len(self.orientation_runs),
+                'uvw_original_cell': direction_class[0],
+                'equivalent_directions': direction_class,
+                'LTM': None,
+                'status': 'pending',
+                'message': '',
+                'consistent': None,
+            }
+
+            # try every member of the class and keep the LTM with the largest volume ratio (same criterion as above)
+            candidates, errors = [], []
+            for uvw in direction_class:
+                try:
+                    candidates.append((uvw, *utils.calculate_ltm_for_uvw(
+                        target_uvw=uvw, initial_lattice_vectors=self._initial_cell.lattice.matrix
+                    )))
+                except utils.SuperCellSearchError as e:
+                    errors.append(f'{uvw}: {e}')
+
+            if candidates:
+                uvw, ltm, _ = max(candidates, key=lambda c: c[2])
+                run['uvw_original_cell'] = uvw
+                run['LTM'] = np.array(ltm).tolist()
+            else:
+                run['status'] = 'skipped'
+                run['message'] = 'SuperCellSearchError: ' + '; '.join(errors)
+                print(f'(!!!) 1-p fragments along {direction_class} will NOT be saved: {run["message"]} (!!!)')
+
+            self.orientation_runs.append(run)
+
+        # directions which failed already in the primary search and do not belong to any class found above
+        known = {uvw for direction_class in classes for uvw in direction_class}
+        for uvw, msg in failed_orientations:
+            uvw = self._canonical_direction(uvw)
+            if uvw not in known:
+                known.add(uvw)
+                self.orientation_runs.append({
+                    'run': len(self.orientation_runs), 'uvw_original_cell': uvw, 'equivalent_directions': [uvw],
+                    'LTM': None, 'status': 'skipped', 'message': f'SuperCellSearchError: {msg}', 'consistent': None,
+                })
 
     def _analyze_graph1(self) -> Optional[defaultdict]:
         """
@@ -792,12 +942,120 @@ class CrystalSubstructureSearcher:
 
         # Step 3: Run the second graph analysis to extract the target substructure
         restored_target_crystal_substructure = self._analyze_graph2()
+        if restored_target_crystal_substructure is not None:
+            restored_target_crystal_substructure.orientation_run = 0
+        if self.orientation_runs:
+            self.orientation_runs[0]['status'] = 'ok' if restored_target_crystal_substructure is not None else 'failed'
 
         # Step 4: Organize results into a structured CrystalSubstructures object
+        # (built before the extra runs so that it refers to the primary cell)
         crystal_substructures = CrystalSubstructures.from_dict(
             self,
             restored_crystal_substructures,
             restored_target_crystal_substructure
         )
 
+        # Step 5 (target_periodicity == 1 only): repeat steps 2-3 in a cell aligned with every other
+        # symmetry class of 1-p fragment directions, so that these fragments are also saved uncut
+        if restored_target_crystal_substructure is not None:
+            crystal_substructures.extra_target_substructures = self._analyze_extra_orientations(
+                N, restored_target_crystal_substructure
+            )
+        else:
+            for run in self.orientation_runs[1:]:
+                if run['status'] == 'pending':
+                    run['status'], run['message'] = 'skipped', 'primary run did not reach the target periodicity'
+        crystal_substructures.orientation_runs = self.orientation_runs
+
         return crystal_substructures
+
+    def _analyze_extra_orientations(self, N: int, primary: TargetSubstructure) -> List[TargetSubstructure]:
+        """
+        Run the cell transformation and the second graph analysis once for every additional
+        orientation run found by _determine_extra_chain_ltms. Each run starts from the initial cell;
+        the state of the primary run is restored afterwards.
+
+        A failure in one run is reported in self.orientation_runs and does not stop the others.
+        """
+        pending = [run for run in self.orientation_runs[1:] if run['status'] == 'pending']
+        if not pending:
+            return []
+
+        primary_state = (self.structure, self.sg, self._ltm, self._atom_valences)
+        extra_target_substructures = []
+
+        for run in pending:
+            print(f"\n{'=' * 60}\nORIENTATION RUN {run['run']}: 1-p fragments along {run['uvw_original_cell']} "
+                  f"(equivalent: {run['equivalent_directions']})\n{'=' * 60}")
+            try:
+                # _create_structure_graph transforms self.structure in place, so always start from the initial cell
+                self.structure = self._initial_cell.copy()
+                self._ltm = np.array(run['LTM'])
+                self._ltm_is_identified = True
+                self._create_structure_graph(transform_lattice=True, calculate_valences=True, N=N)
+                target_substructure = self._analyze_graph2()
+                if target_substructure is None:
+                    raise utils.StructureGraphAnalysisException(
+                        f'substructure of target periodicity {self.target_periodicity} was not reached in this cell'
+                    )
+                target_substructure.orientation_run = run['run']
+                run['status'] = 'ok'
+                run['consistent'], run['message'] = self._check_run_consistency(primary, target_substructure)
+                if not run['consistent']:
+                    print(f"(!!!) ORIENTATION RUN {run['run']} is inconsistent with the primary run: {run['message']} (!!!)")
+                extra_target_substructures.append(target_substructure)
+            except Exception as e:
+                run['status'] = 'failed'
+                run['message'] = f'{e.__class__.__name__}: {e}'
+                print(f"(!!!) ORIENTATION RUN {run['run']} failed, fragments along {run['uvw_original_cell']} "
+                      f"will NOT be saved: {run['message']} (!!!)")
+
+        # restore the state corresponding to the primary run
+        self.structure, self.sg, self._ltm, self._atom_valences = primary_state
+        self._ltm_is_identified = True
+
+        return extra_target_substructures
+
+    @staticmethod
+    def _component_partition(target_substructure: TargetSubstructure) -> Dict[tuple, float]:
+        """Share of atoms belonging to each component type (reduced formula, periodicity); independent of the cell."""
+        atom_counts = defaultdict(float)
+        for sg, periodicity in zip(target_substructure.component_graphs, target_substructure.component_periodicity):
+            composition = sg.structure.composition
+            atom_counts[(composition.reduced_formula, periodicity)] += composition.num_atoms
+        total = sum(atom_counts.values())
+        return {k: v / total for k, v in atom_counts.items()}
+
+    def _check_run_consistency(self, primary: TargetSubstructure, other: TargetSubstructure,
+                               xbvs_tol: float = 1e-3, share_tol: float = 1e-6) -> tuple:
+        """
+        The connectivity is recalculated in every transformed cell, so check that the extra run splits
+        the structure into the same fragments as the primary run, and that it contains complete
+        1-p fragments along the new c axis.
+
+        Returns:
+            (is_consistent, message)
+        """
+        problems = []
+
+        xbvs_primary, xbvs_other = primary.BVS / primary.total_BVS, other.BVS / other.total_BVS
+        if abs(xbvs_primary - xbvs_other) > xbvs_tol:
+            problems.append(f'xBVS differs: {xbvs_primary:.4f} vs {xbvs_other:.4f}')
+
+        partition_primary, partition_other = self._component_partition(primary), self._component_partition(other)
+        if partition_primary.keys() != partition_other.keys() or any(
+                abs(partition_primary[k] - partition_other[k]) > share_tol for k in partition_primary
+        ):
+            fmt = lambda p: {f'{f} ({d}-p)': round(v, 4) for (f, d), v in sorted(p.items())}
+            problems.append(f'fragments differ: {fmt(partition_primary)} vs {fmt(partition_other)}')
+
+        target_fragments = [
+            i for i in (other.unique_component_indices or [])
+            if other.component_periodicity[i] == self.target_periodicity
+        ]
+        if not target_fragments:
+            problems.append('no complete 1-p fragment along the new c axis')
+        elif any(self._canonical_direction(other.component_orientations[i]) != (0, 0, 1) for i in target_fragments):
+            problems.append('saved 1-p fragment is not parallel to the new c axis')
+
+        return (not problems), '; '.join(problems)

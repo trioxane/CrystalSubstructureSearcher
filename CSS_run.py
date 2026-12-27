@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from datetime import datetime
 
+import numpy as np
 from pymatgen.analysis.local_env import VoronoiNN
 
 from css import utils
@@ -15,6 +16,7 @@ from css.StructureAnalyzer import CrystalSubstructureSearcher
 from css.structure_classes import CrystalSubstructureSearcherResults
 
 warnings.filterwarnings('ignore')
+np.set_printoptions(legacy="1.25")
 
 
 # === Default parameters dictionary ===

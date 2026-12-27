@@ -22,6 +22,8 @@ from css.structure_classes import CrystalSubstructureSearcherResults
 
 import warnings
 warnings.filterwarnings('ignore')
+import numpy as np
+np.set_printoptions(legacy="1.25")  # print numpy 2 scalars as 1.424, not np.float64(1.424)
 
 # Suppress Ray logging
 os.environ["RAY_DEDUP_LOGS"] = "0"
@@ -108,6 +110,7 @@ def process_single_cif(
     Returns:
         Dictionary containing analysis results or error information
     """
+    np.set_printoptions(legacy="1.25")  # Ray workers do not run the module-level setting
     paths = config['paths']
     graph_cfg = config['structure_graph_analysis_parameters']
     save_cfg = config['save_options']

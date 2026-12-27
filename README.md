@@ -71,3 +71,23 @@ python CSS_run.py -f examples/25626_AgCrSe2.cif --bond-property A
 7. parallel run with parameters specified in the params.yaml file
 
 ```python CSS_parallel_run.py -N 2 --folder examples -p params.yaml```
+
+## Citation
+
+If you use *CrystalSubstructureSearcher* in your work, please cite:
+
+P. N. Zolotarev, D. M. Proserpio, D. Campi. Search for Low-Periodic Substructures in Crystalline Solids: A Novel Approach. *ACS Applied Materials & Interfaces* **2026**, *18* (19), 27997–28008. [https://doi.org/10.1021/acsami.6c03558](https://doi.org/10.1021/acsami.6c03558)
+
+```bibtex
+@article{Zolotarev_2026,
+  title     = {Search for Low-Periodic Substructures in Crystalline Solids: A Novel Approach},
+  author    = {Zolotarev, Pavel N. and Proserpio, Davide M. and Campi, Davide},
+  journal   = {ACS Applied Materials \& Interfaces},
+  volume    = {18},
+  number    = {19},
+  pages     = {27997--28008},
+  year      = {2026},
+  doi       = {10.1021/acsami.6c03558},
+  publisher = {American Chemical Society}
+}
+```

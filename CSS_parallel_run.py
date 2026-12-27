@@ -12,6 +12,7 @@ from multiprocessing import Pool
 from pathlib import Path
 from typing import Any, Dict, List
 
+import numpy as np
 import pandas as pd
 import yaml
 from pymatgen.analysis.local_env import VoronoiNN
@@ -20,6 +21,7 @@ from css.StructureAnalyzer import CrystalSubstructureSearcher
 from css.structure_classes import CrystalSubstructureSearcherResults
 
 warnings.filterwarnings('ignore')
+np.set_printoptions(legacy="1.25")
 
 
 def parse_arguments():

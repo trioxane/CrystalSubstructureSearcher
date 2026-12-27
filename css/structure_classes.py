@@ -9,7 +9,7 @@ import numpy as np
 
 from pymatgen.io.cif import CifWriter
 from pymatgen.core import Structure, Composition
-from pymatgen.analysis.structure_analyzer import SpacegroupAnalyzer
+from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 from pymatgen.analysis.graphs import StructureGraph
 from pymatgen.analysis.dimensionality import get_structure_components
 
@@ -127,6 +127,8 @@ class TargetSubstructure(Substructure):
         self.ltm_used = ltm_used
         self.initial_cell = initial_cell
         self.intercomponent_contacts_in_original_cell = intercomponent_contacts_in_original_cell
+        self.orientation_run: int = 0  # index of the orientation run (cell) this substructure was obtained in
+        self.supercell_extent: int = 1  # N of the additional supercell expansion applied after the LTM
 
         self.component_charges: Dict[int, float] = None
         self.component_graphs: List[StructureGraph] = None
@@ -285,6 +287,9 @@ class CrystalSubstructures:
         # self._BVS_inter_over_intra_x_periodicity: Optional[Dict] = None
 
         self.target_substructure: Optional[TargetSubstructure] = None
+        # target substructures obtained in cells aligned with other 1-p fragment directions (option C)
+        self.extra_target_substructures: List[TargetSubstructure] = []
+        self.orientation_runs: List[Dict] = []
         self.substructures: defaultdict[int, List[Substructure]] = defaultdict()
 
         self._calculate_BVS_x_periodicity()
@@ -306,6 +311,13 @@ class CrystalSubstructures:
 
     def iter_substructures(self):
         return self.substructures.items()
+
+    @property
+    def all_target_substructures(self) -> List[TargetSubstructure]:
+        """Primary target substructure followed by those obtained in the extra orientation runs."""
+        if self.target_substructure is None:
+            return []
+        return [self.target_substructure] + list(self.extra_target_substructures)
 
     @property
     def show_monitor(self):
@@ -559,9 +571,12 @@ class CrystalSubstructures:
         if self.target_substructure is not None:
 
             if save_bulk_as_cif:
-                self.target_substructure.sg.structure.to(
-                    Path(save_components_path) / f"{self.crystal_graph_name}_bulk_transformed.cif", fmt='cif'
-                )
+                for ts in self.all_target_substructures:
+                    run_suffix = '' if ts.orientation_run == 0 else f'_run{ts.orientation_run}'
+                    utils.to_right_handed_cell(ts.sg.structure).to(
+                        Path(save_components_path) / f"{self.crystal_graph_name}{run_suffix}_bulk_transformed.cif",
+                        fmt='cif'
+                    )
 
             if save_structure_with_bond_midpoints:
                 unique_intercomponent_contact_midpoints = [
@@ -672,141 +687,57 @@ class CrystalSubstructures:
 
             # print('unique_component_indices:', self.target_substructure.unique_component_indices)
 
-            for idx, component in enumerate(
-                    self.target_substructure.iter_components(inc_orientation=True, inc_site_ids=False)
-            ):
-                component_sg = component['structure_graph']
-                periodicity = component['dimensionality']
-                component_composition = component_sg.structure.composition.formula.replace(" ", "")
-                # print('save_substructure_components:', idx, periodicity, component['orientation'], component_composition)
+            # the primary target substructure and, for 1-p targets, those from the extra orientation runs;
+            # in every run only the fragments lying wholly inside the cell are among unique_component_indices,
+            # i.e. layers parallel to (001) and chains parallel to [001] that are not cut by the cell faces
+            for ts in self.all_target_substructures:
+                run_prefix = '' if ts.orientation_run == 0 else f'run{ts.orientation_run}_'
 
-                if (
-                        (idx in self.target_substructure.unique_component_indices) and
-                        (periodicity == self.target_periodicity)
-                ):
+                for idx, component in enumerate(ts.iter_components(inc_orientation=True, inc_site_ids=False)):
+                    component_sg = component['structure_graph']
+                    periodicity = component['dimensionality']
+                    component_composition = component_sg.structure.composition.formula.replace(" ", "")
+
+                    if not ((idx in ts.unique_component_indices) and (periodicity == self.target_periodicity)):
+                        continue
 
                     PMG_ERROR = False
                     save_path = (Path(save_components_path) /
                                  f"{self.crystal_graph_name}-{self.bond_property}-"
-                                 f"component_{idx}-{component_composition}-{periodicity}p.cif")
+                                 f"{run_prefix}component_{idx}-{component_composition}-{periodicity}p.cif")
+                    size_measure, geometric_layer_thickness, physical_layer_thickness = None, None, None
 
                     # code for saving layer substructures
                     if self.target_periodicity == 2:
-
-                        size_measure, geometric_layer_thickness, physical_layer_thickness = None, None, None
-
-                        # if layer is already completely inside the cell store right away the structure
-                        if set([d[2][2] for d in component_sg.graph.edges(data='to_jimage')]) == {0}:
-                            # print('layer is wholly inside unit cell')
-
-                            if store_symmetrized_cell:
-                                (size_measure, geometric_layer_thickness, physical_layer_thickness,
-                                 component_structure) = _transform_layer_cell(idx)
-                            else:
-                                component_structure = component_sg.structure
-
-                            if save_substructure_as_cif:
-                                component_structure.to(save_path, fmt='cif')
-
-                        # otherwise we need first to put the layer inside
+                        # print('layer is wholly inside unit cell')
+                        if store_symmetrized_cell:
+                            (size_measure, geometric_layer_thickness, physical_layer_thickness,
+                             component_structure) = _transform_layer_cell(idx)
                         else:
-                            # print('layer is divided by unit cell borders')
-
-                            # make supercell; the bond translation vectors "to_jimage" will be recalculated
-                            g_new = component_sg * [1, 1, 2]
-                            # g_new.structure.to('g_new.cif')
-
-                            restoration_succeeded = False
-                            for _, component in enumerate(
-                                    get_structure_components(g_new, inc_orientation=True, inc_site_ids=False)
-                            ):
-                                p, component_sg = component['dimensionality'], component['structure_graph']
-
-                                # TODO fix this after pymatgen update
-                                if p == 3 or set([d[2][2] for d in component_sg.graph.edges(data='to_jimage')]) == {0}:
-
-                                    if store_symmetrized_cell:
-                                        size_measure, geometric_layer_thickness, physical_layer_thickness, component_structure = _transform_layer_cell(idx)
-                                    else:
-                                        component_structure = component_sg.structure
-
-                                    restoration_succeeded = True
-
-                                    if save_substructure_as_cif:
-                                        component_structure.to(save_path, fmt='cif')
-
-                            if not restoration_succeeded:
-                                raise utils.StructureGraphAnalysisException('(!!!) pymatgen error: wrong edge translation relabeling (!!!)')
-
-                        self.target_substructure.component_dimensions[idx] = {
-                            'size_measure': size_measure,
-                            'geometric_layer_thickness': geometric_layer_thickness,
-                            'physical_layer_thickness': physical_layer_thickness,
-                            'save_path': str(save_path.absolute()) if save_substructure_as_cif else '',
-                            'PMG_ERROR': int(PMG_ERROR),
-                        }
+                            component_structure = component_sg.structure
 
                     # code for saving chain substructures
                     elif self.target_periodicity == 1:
-
-                        size_measure, geometric_layer_thickness, physical_layer_thickness = None, None, None
-
-                        # if layer is already completely inside the cell store right away the structure
-                        if set([(d[2][0], d[2][1]) for d in component_sg.graph.edges(data='to_jimage')]) == {(0, 0)}:
-                            # print('chain is wholly inside unit cell')
-                            # component_sg.structure.to('component_sg_1p.cif')
-
-                            if store_symmetrized_cell:
-                                size_measure, component_structure = _transform_chain_cell(idx)
-                            else:
-                                component_structure = component_sg.structure
-
-                            if save_substructure_as_cif:
-                                component_structure.to(save_path, fmt='cif')
-
-                        # otherwise we need first to put the layer inside
+                        # print('chain is wholly inside unit cell')
+                        if store_symmetrized_cell:
+                            size_measure, component_structure = _transform_chain_cell(idx)
                         else:
-                            # print('chain is divided by unit cell borders')
-
-                            # make supercell; the bond translation vectors "to_jimage" will be recalculated
-                            g_new = component_sg * [2, 2, 1]
-                            # g_new.structure.to('g_new.cif')
-
-                            restoration_succeeded = False
-                            for _, component in enumerate(
-                                    get_structure_components(g_new, inc_orientation=True, inc_site_ids=False)
-                            ):
-                                p, component_sg = component['dimensionality'], component['structure_graph']
-
-                                # TODO fix this after pymatgen update
-                                if p == 3 or set([(d[2][0], d[2][1]) for d in component_sg.graph.edges(data='to_jimage')]) == {(0, 0)}:
-
-                                    if store_symmetrized_cell:
-                                        size_measure, component_structure = _transform_chain_cell(idx)
-                                    else:
-                                        component_structure = component_sg.structure
-
-                                    restoration_succeeded = True
-
-                                    if save_substructure_as_cif:
-                                        component_structure.to(save_path, fmt='cif')
-
-                            if not restoration_succeeded:
-                                raise utils.StructureGraphAnalysisException(
-                                    '(!!!) save_substructure_components->restoration_succeeded->pymatgen error:'
-                                    'wrong edge translation relabeling (!!!)'
-                                )
-
-                        self.target_substructure.component_dimensions[idx] = {
-                            'size_measure': size_measure,
-                            'geometric_layer_thickness': geometric_layer_thickness,
-                            'physical_layer_thickness': physical_layer_thickness,
-                            'save_path': str(save_path.absolute()) if save_substructure_as_cif else '',
-                            'PMG_ERROR': int(PMG_ERROR),
-                        }
+                            component_structure = component_sg.structure
 
                     else:
                         print('(!!!) Currently only 2-p and 1-p fragments can be saved (!!!)')
+                        continue
+
+                    if save_substructure_as_cif:
+                        utils.to_right_handed_cell(component_structure).to(save_path, fmt='cif')
+
+                    ts.component_dimensions[idx] = {
+                        'size_measure': size_measure,
+                        'geometric_layer_thickness': geometric_layer_thickness,
+                        'physical_layer_thickness': physical_layer_thickness,
+                        'save_path': str(save_path.absolute()) if save_substructure_as_cif else '',
+                        'PMG_ERROR': int(PMG_ERROR),
+                    }
 
 
 class CrystalSubstructureSearcherResults:
@@ -859,8 +790,19 @@ class CrystalSubstructureSearcherResults:
         # self.BVS_inter_over_intra_x_periodicity = crystal_substructures._BVS_inter_over_intra_x_periodicity
 
         self._calculate_atom_valence_data(crystal_substructures.atom_data)
+        self.orientation_runs = crystal_substructures.orientation_runs
 
         if crystal_substructures.target_substructure is not None:
+
+            # (target substructure, component index) of every reported fragment: all unique components
+            # of the primary run, then the target-periodicity fragments found in the extra orientation runs
+            primary = crystal_substructures.target_substructure
+            self._fragments = [(primary, idx) for idx in primary.unique_component_indices] + [
+                (ts, idx)
+                for ts in crystal_substructures.extra_target_substructures
+                for idx in (ts.unique_component_indices or [])
+                if ts.component_periodicity[idx] == self.target_periodicity
+            ]
 
             self.structure = crystal_substructures.target_substructure.sg.structure
             self.ltm_used = crystal_substructures.target_substructure.ltm_used
@@ -884,6 +826,7 @@ class CrystalSubstructureSearcherResults:
             self._calculate_additional_results()
 
         else:
+            self._fragments = []
             self.ltm_used = ((0, ), (0, ), (0, ))
             self.intra_bvs = np.nan
             self.total_bvs = self.BVS_x_periodicity[3]
@@ -932,11 +875,31 @@ class CrystalSubstructureSearcherResults:
             index=self.BVS_x_periodicity_normalized.keys()
         )
 
-    def _get_original_substructure_orientations(self, transformed_cell_orientation: Tuple) -> Union[str, Tuple]:
-        if transformed_cell_orientation is not None:
-            return tuple(np.linalg.inv(self.ltm_used).dot(transformed_cell_orientation).astype(int))
-        else:
+    def _get_original_substructure_orientations(self, ts: TargetSubstructure, idx: int) -> Union[str, Tuple]:
+        """
+        Orientation of component idx of the target substructure ts in the original cell.
+
+        Layers (2-p) are given by Miller indices (hkl), which transform with the inverse matrix.
+        Chains (1-p) are given by directions [uvw], which transform with the transposed matrix
+        of the full cell transformation M = S @ LTM (S being the additional supercell expansion):
+        [uvw]_original = M^T [uvw]_transformed.
+        """
+        transformed_cell_orientation = ts.component_orientations[idx]
+        if transformed_cell_orientation is None:
             return ''
+
+        ltm = np.array(ts.ltm_used)
+        if ltm.ndim != 2:
+            ltm = np.diag(ltm)
+
+        if ts.component_periodicity[idx] == 1:
+            N = ts.supercell_extent
+            expansion = np.diag((N, N, 1)) if self.target_periodicity == 1 else np.diag((1, 1, N))
+            uvw = np.rint((expansion @ ltm).T @ np.array(transformed_cell_orientation)).astype(int)
+            g = np.gcd.reduce(np.abs(uvw))
+            return tuple(int(x) for x in (uvw // g if g else uvw))
+
+        return tuple(np.linalg.inv(ltm).dot(transformed_cell_orientation).astype(int))
 
     def _calculate_atom_valence_data(self, node_view: nx.Graph.nodes) -> None:
         """
@@ -970,8 +933,8 @@ class CrystalSubstructureSearcherResults:
         self.xbvs = self.intra_bvs / self.total_bvs
         self.inter_bvs_per_interface = self.inter_bvs / self.components_per_cell_count  # TODO: check this division
         self.inter_bvs_per_unit_size = [
-                self.inter_bvs_per_interface / self.component_dimensions.get(idx, dict()).get('size_measure', np.nan)
-                for idx in self.unique_component_indices]
+                self.inter_bvs_per_interface / ts.component_dimensions.get(idx, dict()).get('size_measure', np.nan)
+                for ts, idx in self._fragments]
 
         # these data correspond to the transformed cell
         intercomponent_contacts = []
@@ -1053,20 +1016,21 @@ class CrystalSubstructureSearcherResults:
 
             'components_per_cell_count': self.components_per_cell_count,
             'components_per_cell_formula': self.components_per_cell_formula,
-            'component_formula': [self.component_formulas[idx] for idx in self.unique_component_indices],
-            'periodicity': [self.component_periodicity[idx] for idx in self.unique_component_indices],
+            # per-fragment lists: fragments of the primary run first, then those of the extra orientation runs
+            'component_formula': [ts.component_formulas[idx] for ts, idx in self._fragments],
+            'periodicity': [ts.component_periodicity[idx] for ts, idx in self._fragments],
             'orientation_in_original_cell': [
-                self._get_original_substructure_orientations(self.component_orientations[idx])
-                for idx in self.unique_component_indices],
-            'estimated_charge': [self.component_charges[idx] for idx in self.unique_component_indices],
+                self._get_original_substructure_orientations(ts, idx) for ts, idx in self._fragments],
+            'estimated_charge': [ts.component_charges[idx] for ts, idx in self._fragments],
+            'orientation_run': [ts.orientation_run for ts, idx in self._fragments],
             # 'size_measure': [self.component_dimensions.get(idx, dict()).get('size_measure', np.nan)
             #           for idx in self.unique_component_indices],
             'geometric_layer_thickness': [
-                self.component_dimensions.get(idx, dict()).get('geometric_layer_thickness', np.nan)
-                for idx in self.unique_component_indices],
+                ts.component_dimensions.get(idx, dict()).get('geometric_layer_thickness', np.nan)
+                for ts, idx in self._fragments],
             'physical_layer_thickness': [
-                self.component_dimensions.get(idx, dict()).get('physical_layer_thickness', np.nan)
-                for idx in self.unique_component_indices],
+                ts.component_dimensions.get(idx, dict()).get('physical_layer_thickness', np.nan)
+                for ts, idx in self._fragments],
 
             'BVS_x_periodicity': self.BVS_x_periodicity,
             'xbvs': self.xbvs,
@@ -1089,9 +1053,12 @@ class CrystalSubstructureSearcherResults:
             'suspicious_valences': sorted(self.suspicious_valences),
             'atom_valences': self.atom_valences,
 
-            'save_path': [self.component_dimensions.get(idx, dict()).get('save_path', '')
-                          for idx in self.unique_component_indices],
+            'save_path': [ts.component_dimensions.get(idx, dict()).get('save_path', '')
+                          for ts, idx in self._fragments],
             'LTM': tuple(tuple(arr) for arr in self.ltm_used),
+            # one entry per cell used: run 0 is the primary LTM, further runs (1-p targets only) cover
+            # fragments along other symmetry-inequivalent directions; status: ok / failed / skipped
+            'orientation_runs': self.orientation_runs,
             # 'PMG_ERROR': [self.component_dimensions.get(idx, dict()).get('PMG_ERROR', '')
             #               for idx in self.unique_component_indices],
         }

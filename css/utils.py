@@ -86,12 +86,12 @@ def calculate_BV(args: tuple[float, str, str]) -> tuple[float, str]:
     if bond_bv_params.shape[0] == 0:
         raise WeirdStructureException(f"No BV parameters for the contact {el1}..{el2}")
 
-    if bond_bv_params['R0_empirical'].notna().bool():
+    if bond_bv_params['R0_empirical'].notna().all():
         # use R0_empirical
         R0 = bond_bv_params.iat[0, 7]
         B = bond_bv_params.iat[0, 8]
         data_source = 'empirical_and_extrapolated'
-    elif bond_bv_params['R0_empirical'].isna().bool():
+    elif bond_bv_params['R0_empirical'].isna().all():
         # use R0_estimated
         R0 = bond_bv_params.iat[0, 6]
         B = 0.37
@@ -323,6 +323,28 @@ def calculate_ltm_for_uvw(target_uvw, initial_lattice_vectors, N=2) -> Tuple[np.
     #     slab_scale_factor *= -1
 
 
+def to_right_handed_cell(structure: Structure) -> Structure:
+    """
+    Return the structure in a right-handed cell.
+
+    A CIF stores only a, b, c, alpha, beta, gamma, so a left-handed cell (det < 0, which the LTMs
+    often produce) would be read back as the mirror image of the structure. Inverting all three axes
+    (a, b, c -> -a, -b, -c) gives an equivalent right-handed cell with every atom kept at its place;
+    the axes stay along the same lines (e.g. chains remain parallel to c, layers to the ab plane).
+    """
+    if np.linalg.det(structure.lattice.matrix) > 0:
+        return structure
+
+    return Structure(
+        -structure.lattice.matrix,
+        structure.species_and_occu,
+        structure.cart_coords,
+        site_properties=structure.site_properties,
+        coords_are_cartesian=True,
+        to_unit_cell=True,
+    )
+
+
 def calculate_area(oriented_cell: np.ndarray) -> float:
 
     a = oriented_cell[0]
@@ -412,9 +434,9 @@ def determine_wyckoff_position(
         symm_dataset = sga_with_all_sites.get_symmetry_dataset()
 
         # Step 5: Compute Wyckoff multiplicity & label
-        conv_cell_factor = len(symm_dataset["std_positions"]) / len(symm_dataset["wyckoffs"])
+        conv_cell_factor = len(symm_dataset.std_positions) / len(symm_dataset.wyckoffs)
         multiplicity = int(conv_cell_factor * len(unique_sites))
-        wyckoff_label = f"{multiplicity}{symm_dataset['wyckoffs'][-1]}"
+        wyckoff_label = f"{multiplicity}{symm_dataset.wyckoffs[-1]}"
 
     except Exception as e:
         print(e.__class__.__name__)

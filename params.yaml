@@ -1,34 +1,34 @@
 paths:
-  input_cif_files_folder: "./examples"
-  save_low_p_components_path: "./low_p_components"
-  save_structure_with_bond_midpoints_path: "./cifs_with_BMPs"
-  save_slab_as_cif_path: "./slabs"
+  input_cif_files_folder: "./examples"  # folder with the input CIF files to analyse
+  save_low_p_components_path: "./low_p_components"  # output folder for CIFs of the found low-periodic components (and bulk cells)
+  save_structure_with_bond_midpoints_path: "./cifs_with_BMPs"  # output folder for CIFs with dummy atoms at inter-component bond midpoints
+  save_slab_as_cif_path: "./slabs"  # output folder for slab CIFs (2-p substructures only)
 
 
 connectivity_calculation_parameters:
   # pymatgen VoronoiNN parameters
-  tol: 0.1
-  cutoff: 6.0
-  extra_nn_info: True
-  allow_pathological: True
-  compute_adj_neighbors: False
+  tol: 0.1  # Voronoi faces smaller than this fraction of the largest face are ignored (larger tol -> fewer contacts)
+  cutoff: 6.0  # radius (angstrom) within which neighbours are searched
+  extra_nn_info: True  # keep full Voronoi polyhedron data (face area, solid angle) for each contact; required, do not change
+  allow_pathological: True  # allow infinite Voronoi vertices instead of raising an error; do not change
+  compute_adj_neighbors: False  # compute which neighbours are adjacent; not used, False is faster; do not change
 
 
 structure_graph_analysis_parameters:
-  bond_property: "BV"  # BV, R, SA, A, PI
-  target_periodicity: 2
-  supercell_extent: 2
+  bond_property: "BV"  # bond strength criterion used to break the weakest bonds first: BV (bond valence), R (bond length), SA (Voronoi solid angle), A (Voronoi face area), PI (penetration index)
+  target_periodicity: 1  # periodicity of the substructures to search for and save: 1 (chains) or 2 (layers)
+  supercell_extent: 2  # supercell size N used in the analysis; 2 is usually enough, increase if components are not found inside the cell
 
 
 save_options:
-  save_substructure_as_cif: True
-  save_structure_with_bond_midpoints: False
-  save_slab_as_cif: False
-  save_bulk_as_cif: False
-  store_symmetrized_cell: True
-  vacuum_space: 20.0
-  min_slab_thickness: 20.0
+  save_substructure_as_cif: True  # save each found target-periodicity component as a separate CIF
+  save_structure_with_bond_midpoints: False  # save the original cell with dummy X atoms at inter-component bond midpoints
+  save_slab_as_cif: True  # save a slab (stack of layers) of the found 2-p substructure as CIF
+  save_bulk_as_cif: False  # save the transformed bulk cell in which the components were identified
+  store_symmetrized_cell: True  # reorient the saved component cell and add vacuum (also computes layer thickness / chain size); False saves it in the transformed bulk cell
+  vacuum_space: 20.0  # vacuum (angstrom) added around saved layers / chains
+  min_slab_thickness: 20.0  # minimal thickness (angstrom) of the saved slab
 
 
 element_grouping:
-  element_grouping_dict: 1
+  element_grouping_dict: 1  # how elements are grouped into types for inter-component contact statistics: 1 or 2 (predefined groupings in css/element_data.py)
