@@ -38,39 +38,59 @@ pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-## Usage examples
+## Usage
 
-1. simple run
+All calculations are run with `CSS_HPC_run.py`, which processes every CIF file in a folder in parallel
+(using [Ray](https://www.ray.io/)) with the calculation parameters taken from `params.yaml`
+(see the comments in that file for the description of each parameter).
 
-```python CSS_run.py -f examples/154_Ca2Sb.cif```
+### Local run
 
-2. search for 1-p (chains) substructure
+Analyse all CIF files in the `examples` folder on 4 CPU cores:
 
-```python CSS_run.py -f examples/124_CuSCN.cif --target-periodicity 1```
-
-3. increasing default vacuum space in the CIF file with identified 2-p (layers) substructure
-
-```python CSS_run.py -f examples/100042_MoS2.cif --vacuum-space 25.0```
-
-4. save slab (not just single layer) of identified substructures with specified minimal slab thickness
-
-```python CSS_run.py -f examples/351_KCeS2.cif --target-periodicity 2 --save-slab --min-slab-thickness 25.0 ```
-
-5. example of the dependence of the identified 2-p substructure on the bond strength criteria
-
-```
-python CSS_run.py -f examples/25626_AgCrSe2.cif --bond-property BV
-python CSS_run.py -f examples/25626_AgCrSe2.cif --bond-property SA
-python CSS_run.py -f examples/25626_AgCrSe2.cif --bond-property A
+```bash
+python CSS_HPC_run.py -f examples -n 4 -p params.yaml
 ```
 
-6. batch run with parameters specified in the params.yaml file
+Command line options:
 
-```python CSS_batch_run.py```
+| Option | Description | Default |
+|---|---|---|
+| `-f`, `--folder` | folder with the input CIF files | required |
+| `-n`, `--num-cpus` | number of CPU cores used by Ray | 16 |
+| `-t`, `--timeout` | maximum runtime per structure, seconds | 120 |
+| `--max-runtime` | maximum total runtime, minutes; the finished results are saved when it is reached | 1435 (23 h 55 min) |
+| `-p`, `--params` | file with the calculation parameters | `./params.yaml` |
 
-7. parallel run with parameters specified in the params.yaml file
+The results are saved in the current folder as `CSS_HPC_results_<timestamp>.xlsx` and `.json`;
+the CIF files of the identified substructures (and slabs) are saved in the folders set in the `paths` section of `params.yaml`.
 
-```python CSS_parallel_run.py -N 2 --folder examples -p params.yaml```
+### Changing the calculation parameters
+
+The search is controlled by `params.yaml`, e.g.:
+
+- search for 1-p (chains) instead of 2-p (layers) substructures: `target_periodicity: 1`
+- use another bond strength criterion (the identified substructure may depend on it, try e.g. `examples/25626_AgCrSe2.cif`): `bond_property: "SA"` (options: `BV`, `R`, `SA`, `A`, `PI`)
+- increase the vacuum space around the saved layers / chains: `vacuum_space: 25.0`
+- save a slab (not just a single layer) with a minimal thickness: `save_slab_as_cif: True` and `min_slab_thickness: 25.0`
+- increase the supercell size if the substructure is not found inside the cell: `supercell_extent: 3`
+
+### Run on a SLURM cluster
+
+1. adjust the SLURM settings (account, partition, memory, time) in `job_template.sh`
+2. split the CIF files into partitions and submit one job per partition:
+
+```bash
+python partition_submit.py -f <cif_folder> -N 10 -s ./CSS_HPC_run.py -p ./params.yaml -v ./venv/bin/activate
+```
+
+The CIF files are distributed over `calculation_<timestamp>/partition_<i>` folders, each processed by a separate job.
+
+3. once all jobs are finished, merge the results of all partitions and collect the saved CIF files:
+
+```bash
+python collect_results.py -r calculation_<timestamp> --cif-folder low_p_components
+```
 
 ## Citation
 
