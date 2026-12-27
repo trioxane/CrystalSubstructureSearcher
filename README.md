@@ -29,6 +29,8 @@ The program uses an iterative edge-removal algorithm that progressively breaks t
 
 ## Installation
 
+Python 3.11 or newer is required.
+
 ```bash
 git clone https://github.com/trioxane/CrystalSubstructureSearcher.git
 cd CrystalSubstructureSearcher
@@ -85,6 +87,21 @@ python partition_submit.py -f <cif_folder> -N 10 -s ./CSS_HPC_run.py -p ./params
 ```
 
 The CIF files are distributed over `calculation_<timestamp>/partition_<i>` folders, each processed by a separate job.
+
+To run the analysis only for a subset of the structures in `<cif_folder>`, pass a text file with their names using the `-r` (`--run-files`) option:
+
+```bash
+python partition_submit.py -f <cif_folder> -r run_files.txt -N 10 -s ./CSS_HPC_run.py -p ./params.yaml -v ./venv/bin/activate
+```
+
+The file lists one CIF file name per line, with or without the `.cif` extension:
+
+```
+25626_AgCrSe2.cif
+filename2
+```
+
+Names that do not match any CIF file in the folder are skipped. If `-r` is not given, all CIF files in the folder are processed.
 
 3. once all jobs are finished, merge the results of all partitions and collect the saved CIF files:
 

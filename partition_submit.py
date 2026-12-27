@@ -38,6 +38,13 @@ def parse_arguments() -> argparse.Namespace:
     )
 
     parser.add_argument(
+        '-r', '--run-files',
+        type=str,
+        default=None,
+        help='Path to text file listing CIF files to process (one per line). If not specified, all CIF files in folder will be processed.'
+    )
+
+    parser.add_argument(
         '-s', '--script',
         type=str,
         default='./CSS_HPC_run.py',
@@ -66,6 +73,45 @@ def parse_arguments() -> argparse.Namespace:
     )
 
     return parser.parse_args()
+
+
+def filter_cif_files(all_cif_files: List[str], run_files_path: Path) -> List[str]:
+    """
+    Filter CIF files based on run-files list.
+
+    Args:
+        all_cif_files: List of all CIF file paths
+        run_files_path: Path to text file with list of CIF filenames to process
+
+    Returns:
+        Filtered list of CIF file paths
+    """
+    # Read list of files to process
+    with open(run_files_path, 'r') as f:
+        # Strip whitespace and skip empty lines
+        run_files_list = [line.strip() for line in f if line.strip()]
+
+    # Convert to set for faster lookup (handle both with and without .cif extension)
+    run_files_set = set()
+    for filename in run_files_list:
+        # Add both with and without .cif extension
+        run_files_set.add(filename)
+        if not filename.endswith('.cif'):
+            run_files_set.add(f"{filename}.cif")
+        else:
+            run_files_set.add(filename.replace('.cif', ''))
+
+    # Filter CIF files
+    filtered_files = []
+    for cif_path in all_cif_files:
+        cif_filename = Path(cif_path).name
+        cif_stem = Path(cif_path).stem
+
+        # Check if filename (with or without extension) is in the list
+        if cif_filename in run_files_set or cif_stem in run_files_set:
+            filtered_files.append(cif_path)
+
+    return filtered_files
 
 
 def partition_files(cif_files: List[str], num_partitions: int, work_dir: Path) -> List[Path]:
@@ -198,13 +244,31 @@ def main() -> None:
         return
 
     # Get CIF files
-    cif_files = glob.glob(str(input_folder / "*.cif"))
+    all_cif_files = glob.glob(str(input_folder / "*.cif"))
 
-    if not cif_files:
+    if not all_cif_files:
         print(f"Error: No CIF files found in {input_folder}")
         return
 
-    print(f"Found {len(cif_files)} CIF files")
+    # Filter by run-files list if provided
+    if args.run_files:
+        run_files_path = Path(args.run_files).resolve()
+
+        if not run_files_path.exists():
+            print(f"Error: Run-files list not found: {run_files_path}")
+            return
+
+        print(f"Found {len(all_cif_files)} CIF files in folder")
+        cif_files = filter_cif_files(all_cif_files, run_files_path)
+
+        if not cif_files:
+            print("Error: No CIF files matched the run-files list")
+            return
+
+        print(f"Filtered to {len(cif_files)} CIF files from run-files list")
+    else:
+        cif_files = all_cif_files
+        print(f"Found {len(cif_files)} CIF files")
 
     # Create work directory
     timestamp = datetime.now().strftime('%d-%m-%Y_%H-%M')
